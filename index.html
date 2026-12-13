@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>订单未发货原因查询</title>
+<style>
+  body{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;max-width:860px;margin:28px auto;padding:0 16px;color:#1f2937;line-height:1.6;background:#f8fafc}
+  h1{font-size:22px;margin:0 0 8px}
+  .sub{color:#64748b;font-size:13px;margin:0 0 16px}
+  .search{display:flex;gap:8px;margin-bottom:10px}
+  .search input{flex:1;padding:11px 13px;font-size:15px;border:1px solid #cbd5e1;border-radius:8px;background:#fff}
+  .search button{padding:11px 22px;font-size:15px;background:#2563eb;color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:500}
+  .search button:hover{background:#1d4ed8}
+  .card{border:1px solid #e2e8f0;border-radius:10px;padding:15px 17px;margin:12px 0;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+  .card h3{margin:0 0 8px;font-size:16px}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#eff6ff;color:#1d4ed8;margin-left:6px;font-weight:500}
+  .meta{color:#64748b;font-size:13px;margin:4px 0}
+  .copybox{position:relative;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;margin:8px 0}
+  .copybox pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0f172a}
+  .copybtn{float:right;margin:0 0 8px 12px;padding:5px 11px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#1f2937;cursor:pointer;font-size:13px}
+  .copybtn:hover{background:#f8fafc}
+  .err{background:#fffbeb;border-color:#f59e0b}
+  .muted{color:#64748b;font-size:13px}
+  code{background:#e2e8f0;padding:1px 5px;border-radius:4px;font-size:12.5px}
+</style>
+</head>
+<body>
+  <h1>订单未发货原因查询</h1>
+  <p class="sub" id="statusLine">正在加载最新待发数据…</p>
+  <form class="search" id="searchForm">
+    <input id="orderInput" placeholder="输入完整订单号（如 26120614165052 / G... / CB...）" autocomplete="off" autofocus />
+    <button type="submit">查询</button>
+  </form>
+  <p class="muted">覆盖 ShowZ、Gundamit、ChowBrick 当前未发货/卡单订单（每 10 分钟自动更新）。查出来后，可直接复制下方话术发给对应负责人。</p>
+  <div id="result"></div>
+<script>
+let DB = null;
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function copyText(id, btn) {
+  const t = document.getElementById(id).textContent;
+  const done = () => { btn.textContent = '✅ 已复制'; setTimeout(() => { btn.textContent = '📋 复制整段'; }, 1500); };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t).then(done);
+  } else {
+    const a = document.createElement('textarea');
+    a.value = t; document.body.appendChild(a); a.select();
+    document.execCommand('copy'); document.body.removeChild(a); done();
+  }
+}
+
+function renderOrder(raw) {
+  const order = (raw || '').trim().toUpperCase();
+  const box = document.getElementById('result');
+  if (!order) { box.innerHTML = ''; return; }
+  if (!DB) { box.innerHTML = '<div class="card">数据还在加载，请稍候…</div>'; return; }
+
+  const items = DB.orders[order];
+  if (!items || !items.length) {
+    box.innerHTML = `<div class="card"><h3>未在当前未发货队列中找到：${esc(order)}</h3>
+      <p>可能原因：该订单已经发货出单号、已取消、暂未进入待发队列，或单号输入有误。</p>
+      <p class="meta">当前快照时间：${esc(DB.queue_checked_at)}</p></div>`;
+    return;
+  }
+
+  let html = `<p class="meta">订单 <strong>${esc(order)}</strong> · 共 ${items.length} 条待发记录 · <a href="orders/${encodeURIComponent(order)}.txt" target="_blank">查看纯文本版（给 AI 用）</a></p>`;
+  items.forEach((it, idx) => {
+    const cid = 'copy_' + idx;
+    const ownerTag = [it.tag, it.owner].filter(Boolean).join(' / ');
+    html += `<div class="card">
+      <h3>包裹 ${esc(it.package_id)} · ${esc(it.site)} · ${esc(it.warehouse)} <span class="badge">${esc(it.category)}</span></h3>
+      <p><strong>商品：</strong><code>${esc(it.sku)}</code> × ${esc(it.quantity)}${it.channel ? ' · <strong>渠道：</strong>' + esc(it.channel) : ''}</p>
+      <p><strong>当前卡点话术${ownerTag ? '（' + esc(ownerTag) + '）' : ''} — 可直接复制发给造成卡点的同事：</strong></p>
+      <div class="copybox">
+        <button type="button" class="copybtn" onclick="copyText('${cid}', this)">📋 复制整段</button>
+        <pre id="${cid}">${esc(it.copy_text)}</pre>
+      </div>
+      ${it.failure ? `<p class="meta">最近推送红字（${esc(it.failure_time || '时间未注明')}）：${esc(it.failure)}</p>` : ''}
+    </div>`;
+  });
+  box.innerHTML = html;
+}
+
+async function init() {
+  try {
+    const resp = await fetch('data/orders.json?t=' + Date.now(), {cache: 'no-store'});
+    DB = await resp.json();
+    const t = (DB.queue_checked_at || '').replace('T', ' ').slice(0, 19);
+    document.getElementById('statusLine').textContent =
+      `数据更新时间：${t}（当前待发队列 ${DB.order_count} 单 / ${DB.package_count} 条）`;
+  } catch (e) {
+    document.getElementById('statusLine').textContent = '数据加载失败，请刷新页面重试。';
+    return;
+  }
+  const params = new URLSearchParams(location.search);
+  const q = (params.get('order') || '').trim().toUpperCase();
+  if (q) {
+    document.getElementById('orderInput').value = q;
+    renderOrder(q);
+  }
+}
+
+document.getElementById('searchForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = document.getElementById('orderInput').value.trim().toUpperCase();
+  const u = new URL(location.href);
+  if (q) u.searchParams.set('order', q); else u.searchParams.delete('order');
+  history.replaceState(null, '', u.toString());
+  renderOrder(q);
+});
+
+init();
+</script>
+</body>
+</html>
